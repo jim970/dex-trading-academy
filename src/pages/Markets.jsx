@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { Search, RefreshCw, AlertCircle, Info } from 'lucide-react';
 import { onImageError, withFallback } from '../lib/imageHelper';
 
@@ -222,7 +223,7 @@ export default function Markets() {
                   <td className="py-3 text-right text-sm text-[#a1a1aa]">{formatNumber(token.fdv)}</td>
                   <td className="py-3 text-right text-xs text-[#71717a]">{token.chainId}</td>
                   <td className="py-3 text-right">
-                    <button className="text-sm text-[#0ea5e9] hover:text-[#38bdf8] font-medium">View</button>
+                    <Link to={`/tokens/${token.baseToken?.address}?chain=${token.chainId}`} className="text-sm text-[#0ea5e9] hover:text-[#38bdf8] font-medium">View</Link>
                   </td>
                 </tr>
               );
