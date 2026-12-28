@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
 import { Link as LuLink, ExternalLink, RefreshCw, AlertTriangle, Info, ArrowRight, Watch, DollarSign } from 'lucide-react';
@@ -7,6 +7,8 @@ import { onImageError, withFallback } from '../lib/imageHelper';
 
 export default function TokenDetail() {
   const { address } = useParams();
+  const [searchParams] = useSearchParams();
+  const chain = searchParams.get('chain');
   const { user } = useAuth();
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -15,7 +17,7 @@ export default function TokenDetail() {
 
   useEffect(() => {
     if (address) loadToken(address);
-  }, [address]);
+  }, [address, chain]);
 
   const loadToken = async (addr) => {
     setLoading(true);
@@ -23,7 +25,10 @@ export default function TokenDetail() {
       const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${addr}`);
       if (!res.ok) throw new Error('Token not found');
       const data = await res.json();
-      const pair = (data.pairs ?? [])[0];
+      // Deepest pool on the chosen chain where this token is the one being priced.
+      const pair = (data.pairs ?? [])
+        .filter((p) => (!chain || p.chainId === chain) && p.baseToken?.address?.toLowerCase() === addr.toLowerCase())
+        .sort((x, y) => (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0))[0];
       setToken(pair || null);
       setError(pair ? null : 'No market data available for this token');
     } catch (err) {
@@ -153,13 +158,13 @@ export default function TokenDetail() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Link
-            to="/trade"
+            to={`/trade/${token.baseToken.address}?chain=${token.chainId}&side=buy`}
             className="px-4 py-3 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/20 text-[#22c55e] text-sm font-semibold hover:bg-[#22c55e]/20 transition-colors"
           >
             Buy
           </Link>
           <Link
-            to="/trade"
+            to={`/trade/${token.baseToken.address}?chain=${token.chainId}&side=sell`}
             className="px-4 py-3 rounded-xl bg-[#ef4444]/10 border border-[#ef4444]/20 text-[#ef4444] text-sm font-semibold hover:bg-[#ef4444]/20 transition-colors"
           >
             Sell

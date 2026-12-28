@@ -1,147 +1,102 @@
-import { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { supabase } from '../lib/supabase';
-import { Search, RefreshCw, AlertCircle, Info, ArrowRight, TrendingUp, TrendingDown } from 'lucide-react';
-import { onImageError, withFallback } from '../lib/imageHelper';
+import { paperTrade } from '../lib/paperTrade';
+import { AlertCircle, Info, ArrowRight, TrendingUp } from 'lucide-react';
+
+const SLIPPAGE_BPS = 300; // reject a fill with more than 3% price impact
 
 export default function Trade() {
   const { address } = useParams();
+  const [searchParams] = useSearchParams();
+  const chain = searchParams.get('chain');
   const { user } = useAuth();
   const [token, setToken] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [orderAmount, setOrderAmount] = useState('');
-  const [side, setSide] = useState('buy');
-  const [estimatedPrice, setEstimatedPrice] = useState(null);
-  const [slippage, setSlippage] = useState(0);
-  const [fee, setFee] = useState(0);
-  const [total, setTotal] = useState(0);
+  const [side, setSide] = useState(searchParams.get('side') === 'sell' ? 'sell' : 'buy');
+  const [cash, setCash] = useState(null);
+  const [held, setHeld] = useState('0');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(null);
   const [submitSuccess, setSubmitSuccess] = useState(null);
+  // Reused when the same order is retried, so the server can't fill it twice.
+  const requestId = useRef(null);
 
   useEffect(() => {
-    if (address) {
-      loadToken(address);
-    }
-  }, [address]);
+    requestId.current = null;
+  }, [address, chain, side, orderAmount]);
 
-  const loadToken = async (addr) => {
-    setLoading(true);
-    try {
-      const res = await fetch(`https://api.dexscreener.com/latest/dex/tokens/${addr}`);
-      if (!res.ok) throw new Error('Token not found');
-      const data = await res.json();
-      const pair = (data.pairs ?? [])[0];
-      setToken(pair || null);
-      setError(pair ? null : 'Token not found on DexScreener');
-    } catch (err) {
-      setError(err.message);
-    } finally {
+  useEffect(() => {
+    let cancelled = false;
+    setToken(null);
+    setError(null);
+    setSubmitError(null);
+    setSubmitSuccess(null);
+    setOrderAmount('');
+    if (!address || !chain) {
       setLoading(false);
-    }
-  };
-
-  const calculateEstimate = () => {
-    if (!orderAmount || !token?.priceUsd) {
-      setEstimatedPrice(null);
-      setSlippage(0);
-      setFee(0);
-      setTotal(0);
       return;
     }
-    const price = Number(token.priceUsd);
-    const amount = Number(orderAmount);
-    const slippagePct = 0.003; // 0.3% simulated slippage
-    const feePct = 0.001; // 0.1% simulated fee
-    const simulatedSlippage = price * slippagePct;
-    const executionPrice = side === 'buy' ? price + simulatedSlippage : price - simulatedSlippage;
-    const tradeTotal = amount * executionPrice;
-    const tradeFee = tradeTotal * feePct;
-    setEstimatedPrice(executionPrice);
-    setSlippage(simulatedSlippage);
-    setFee(tradeFee);
-    setTotal(tradeTotal + tradeFee);
+    setLoading(true);
+    paperTrade({ action: 'quote', chain, address })
+      .then((quote) => !cancelled && setToken(quote))
+      .catch((err) => !cancelled && setError(err.message))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [address, chain]);
+
+  const loadBalances = async () => {
+    if (!user || !token) return;
+    const [account, position] = await Promise.all([
+      supabase.from('paper_accounts').select('cash_balance').eq('user_id', user.id).maybeSingle(),
+      supabase.from('paper_positions').select('quantity::text').eq('user_id', user.id)
+        .eq('chain', token.chain).eq('token_address', token.address).maybeSingle(),
+    ]);
+    const failed = account.error || position.error;
+    if (failed) {
+      setSubmitError(failed.message);
+      return;
+    }
+    setCash(account.data?.cash_balance ?? null);
+    setHeld(position.data?.quantity ?? '0');
   };
 
   useEffect(() => {
-    calculateEstimate();
-  }, [orderAmount, side, token]);
+    setCash(null);
+    setHeld('0');
+    loadBalances();
+  }, [user, token]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!user) {
-      setSubmitError('Please sign in to trade');
-      return;
-    }
-    if (!token) {
-      setSubmitError('Token data unavailable');
-      return;
-    }
     const amount = Number(orderAmount);
-    const price = Number(token.priceUsd);
     if (!amount || amount <= 0) {
       setSubmitError('Invalid order amount');
       return;
     }
     setSubmitting(true);
     setSubmitError(null);
+    setSubmitSuccess(null);
     try {
-      const idempotencyKey = crypto.randomUUID();
-      // Record order
-      const { error: orderErr } = await supabase.from('paper_orders').insert({
-        user_id: user.id,
-        token_address: token.baseToken?.address || token.pairAddress,
-        token_symbol: token.baseToken?.symbol || 'UNKNOWN',
-        token_name: token.baseToken?.name || 'Unknown Token',
-        chain: token.chainId,
+      requestId.current ??= crypto.randomUUID();
+      const { trade } = await paperTrade({
+        action: 'trade',
         side,
-        amount,
-        limit_price: estimatedPrice ?? price,
-        idempotency_key: idempotencyKey,
+        chain: token.chain,
+        address: token.address,
+        amount: orderAmount,
+        requestId: requestId.current,
+        slippageBps: SLIPPAGE_BPS,
       });
-      if (orderErr) throw orderErr;
-
-      // Deduct/add balance and create position (atomic in app layer)
-      if (side === 'buy') {
-        const { data: account } = await supabase
-          .from('paper_accounts')
-          .select('balance')
-          .eq('user_id', user.id)
-          .single();
-        const balance = account?.balance ?? 10000;
-        const cost = total;
-        if (balance < cost) {
-          setSubmitError('Insufficient balance');
-          setSubmitting(false);
-          return;
-        }
-        await supabase
-          .from('paper_accounts')
-          .update({ balance: balance - cost })
-          .eq('user_id', user.id);
-      }
-
-      // Record trade
-      await supabase.from('paper_trades').insert({
-        user_id: user.id,
-        token_address: token.baseToken?.address || token.pairAddress,
-        token_symbol: token.baseToken?.symbol || 'UNKNOWN',
-        token_name: token.baseToken?.name || 'Unknown Token',
-        chain: token.chainId,
-        side,
-        amount,
-        price: estimatedPrice ?? price,
-        fee,
-        slippage,
-        total,
-        idempotency_key: idempotencyKey,
-      });
-
-      setSubmitSuccess(side === 'buy' ? 'Buy order executed (simulated)' : 'Sell order executed (simulated)');
+      setSubmitSuccess(`${side === 'buy' ? 'Bought' : 'Sold'} (simulated) at $${Number(trade.execution_price).toPrecision(6)}`);
+      requestId.current = null;
       setOrderAmount('');
-      setTimeout(() => setSubmitSuccess(null), 4000);
+      await loadBalances();
     } catch (err) {
       setSubmitError(err.message || 'Trade failed');
     } finally {
@@ -157,18 +112,27 @@ export default function Trade() {
     );
   }
 
+  if (!address || !chain) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center">
+        <h2 className="text-lg font-medium text-[#fafafa]">Choose a token from Markets</h2>
+        <Link to="/markets" className="mt-4 inline-block px-4 py-2 rounded-xl bg-[#141416] border border-[#27272a] text-sm text-[#38bdf8]">Go to Markets</Link>
+      </div>
+    );
+  }
+
   if (error || !token) {
     return (
       <div className="flex flex-col items-center justify-center py-20 text-center">
         <AlertCircle className="w-10 h-10 text-[#ef4444] mb-3" />
         <h2 className="text-lg font-medium text-[#fafafa]">{error || 'Token not found'}</h2>
-        <p className="text-[#71717a] text-sm mt-1">The token could not be loaded from DexScreener.</p>
+        <p className="text-[#71717a] text-sm mt-1">The token could not be loaded.</p>
         <Link to="/markets" className="mt-4 inline-block px-4 py-2 rounded-xl bg-[#141416] border border-[#27272a] text-sm text-[#38bdf8] hover:bg-[#0ea5e9]/10">Back to Markets</Link>
       </div>
     );
   }
 
-  const change = token.priceChange?.h24 ?? 0;
+  const change = token.change24h ?? 0;
   const isPositive = change >= 0;
 
   return (
@@ -182,20 +146,17 @@ export default function Trade() {
       {/* Token header */}
       <div className="bg-[#141416] border border-[#27272a] rounded-2xl p-5">
         <div className="flex items-center gap-4 mb-5">
-          <div className="w-14 h-14 rounded-xl overflow-hidden border border-[#27272a]/50 flex-shrink-0">
-            <img src={withFallback(token.info?.imageUrl)} alt="" onError={onImageError} loading="lazy" decoding="async" className="w-full h-full object-cover" />
-          </div>
           <div>
-            <h2 className="text-xl font-bold text-[#fafafa]">{token.baseToken?.name ?? 'Unknown Token'}</h2>
-            <p className="text-[#71717a] text-sm">{token.baseToken?.symbol ?? '—'} · {token.chainId}</p>
-            <p className="text-xs text-[#525252] mt-1">{token.pairAddress}</p>
+            <h2 className="text-xl font-bold text-[#fafafa]">{token.name}</h2>
+            <p className="text-[#71717a] text-sm">{token.symbol} · {token.chain}</p>
+            <p className="text-xs text-[#525252] mt-1">{token.address}</p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
           <div className="bg-[#0a0a0b]/50 rounded-xl p-4">
             <div className="text-xs text-[#71717a]">Price</div>
-            <div className="text-lg font-mono font-bold text-[#fafafa]">{'$' + Number(token.priceUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}</div>
+            <div className="text-lg font-mono font-bold text-[#fafafa]">{'$' + Number(token.priceUsd).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 10 })}</div>
           </div>
           <div className="bg-[#0a0a0b]/50 rounded-xl p-4">
             <div className="text-xs text-[#71717a]">24h Change</div>
@@ -205,11 +166,11 @@ export default function Trade() {
           </div>
           <div className="bg-[#0a0a0b]/50 rounded-xl p-4">
             <div className="text-xs text-[#71717a]">Liquidity</div>
-            <div className="text-lg font-mono font-bold text-[#fafafa]">${Number(token.liquidity?.usd ?? 0).toLocaleString()}</div>
+            <div className="text-lg font-mono font-bold text-[#fafafa]">${Number(token.liquidityUsd ?? 0).toLocaleString()}</div>
           </div>
           <div className="bg-[#0a0a0b]/50 rounded-xl p-4">
-            <div className="text-xs text-[#71717a]">Market Cap</div>
-            <div className="text-lg font-mono font-bold text-[#fafafa]">${Number(token.fdv ?? 0).toLocaleString()}</div>
+            <div className="text-xs text-[#71717a]">24h Volume</div>
+            <div className="text-lg font-mono font-bold text-[#fafafa]">${Number(token.volume24h ?? 0).toLocaleString()}</div>
           </div>
         </div>
 
@@ -223,7 +184,7 @@ export default function Trade() {
             <Info className="w-3 h-3 mt-0.5" />
             <div>
               <p className="font-medium">SIMULATED TRADING</p>
-              <p className="mt-0.5">All trades are paper trades with virtual USDT. No real funds or crypto are involved.</p>
+              <p className="mt-0.5">All trades are paper trades with virtual money. No real funds or crypto are involved.</p>
             </div>
           </div>
         </div>
@@ -252,10 +213,10 @@ export default function Trade() {
             </button>
           </div>
           <div className="space-y-2">
-            <label className="text-xs font-medium text-[#71717a]">Order amount (USDT)</label>
+            <label className="text-xs font-medium text-[#71717a]">{side === 'buy' ? 'Amount to spend (USD, minimum $10)' : `Amount to sell (${token.symbol} tokens)`}</label>
             <input
               type="number"
-              step="0.01"
+              step="any"
               value={orderAmount}
               onChange={(e) => setOrderAmount(e.target.value)}
               placeholder="0.00"
@@ -263,25 +224,13 @@ export default function Trade() {
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-4 text-xs">
-            <div className="bg-[#0a0a0b]/50 rounded-xl p-3">
-              <div className="text-[#71717a]">Est. Price</div>
-              <div className="text-[#fafafa] font-mono">{estimatedPrice ? '$' + estimatedPrice.toFixed(6) : '—'}</div>
-            </div>
-            <div className="bg-[#0a0a0b]/50 rounded-xl p-3">
-              <div className="text-[#71717a]">Slippage</div>
-              <div className="text-[#fafafa] font-mono">${slippage.toFixed(6)}</div>
-            </div>
-            <div className="bg-[#0a0a0b]/50 rounded-xl p-3">
-              <div className="text-[#71717a]">Fee</div>
-              <div className="text-[#fafafa] font-mono">${fee.toFixed(4)}</div>
-            </div>
-          </div>
-          <div className="bg-[#0a0a0b]/50 border border-[#27272a]/50 rounded-xl p-4">
-            <div className="flex justify-between text-sm">
-              <span className="text-[#71717a]">Total</span>
-              <span className="text-[#fafafa] font-bold font-mono">${total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT</span>
-            </div>
+          <div className="text-xs text-[#71717a] space-y-1">
+            <p>Cash: {cash == null ? '—' : `$${Number(cash).toLocaleString(undefined, { maximumFractionDigits: 2 })}`}</p>
+            <p>You hold: {held} {token.symbol}</p>
+            {side === 'sell' && Number(held) > 0 && (
+              <button type="button" onClick={() => setOrderAmount(held)} className="text-[#38bdf8]">Sell all</button>
+            )}
+            <p>The server sets the price and applies a 0.3% fee, simulated gas and price impact (3% maximum).</p>
           </div>
 
           {submitError && (
