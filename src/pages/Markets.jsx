@@ -81,9 +81,10 @@ export default function Markets() {
   };
 
   const formatPrice = (price) => {
-    if (price == null) return '—';
-    if (price < 0.0001) return price.toExponential(4);
-    return `$${price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+    const p = Number(price);
+    if (!p) return '—';
+    if (p < 0.0001) return p.toExponential(4);
+    return `$${p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
   };
 
   return (
