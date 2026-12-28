@@ -131,7 +131,7 @@ describe('scanTokens', () => {
             {
               chainId: 'solana',
               pairAddress: 'addr-good',
-              baseToken: { symbol: 'SOL' },
+              baseToken: { address: 'token-good', symbol: 'SOL' },
               liquidity: { usd: 500000 },
               volume: { h24: 500000 },
               txns: { h24: { buys: 500, sells: 500 } },
@@ -156,18 +156,19 @@ describe('scanTokens', () => {
     expect(found._score.total).toBeGreaterThanOrEqual(MIN_SCORE);
   });
 
-  it('deduplicates by pairAddress keeping highest liquidity', async () => {
+  it('deduplicates by chain + baseToken address keeping highest liquidity', async () => {
+    // Same token (same chain + baseToken.address), two different pools (pairAddresses)
     const highLiq = {
       chainId: 'solana',
-      pairAddress: 'addr-dup',
-      baseToken: { symbol: 'DUP' },
+      pairAddress: 'pool-a',
+      baseToken: { address: 'token-1', symbol: 'DUP' },
       liquidity: { usd: 500000 },
       volume: { h24: 500000 },
       txns: { h24: { buys: 500, sells: 500 } },
       pairCreatedAt: Date.now() - 10 * 24 * 60 * 60 * 1000,
       marketCap: 200000,
     };
-    const lowLiq = { ...highLiq, liquidity: { usd: 100000 } };
+    const lowLiq = { ...highLiq, pairAddress: 'pool-b', liquidity: { usd: 100000 } };
 
     mockFetch
       .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [highLiq, lowLiq] }) })
@@ -179,16 +180,49 @@ describe('scanTokens', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) });
 
     const results = await scanTokens();
-    const dups = results.filter((t) => t.pairAddress === 'addr-dup');
+    const dups = results.filter((t) => t.baseToken.address === 'token-1');
     expect(dups.length).toBe(1);
+    expect(dups[0].pairAddress).toBe('pool-a');
     expect(dups[0].liquidity.usd).toBe(500000);
+  });
+
+  it('keeps separate entries for different tokens on the same chain', async () => {
+    const tokenA = {
+      chainId: 'solana',
+      pairAddress: 'pool-a',
+      baseToken: { address: 'token-a', symbol: 'TOKA' },
+      liquidity: { usd: 500000 },
+      volume: { h24: 500000 },
+      txns: { h24: { buys: 500, sells: 500 } },
+      pairCreatedAt: Date.now() - 10 * 24 * 60 * 60 * 1000,
+      marketCap: 200000,
+    };
+    const tokenB = {
+      ...tokenA,
+      pairAddress: 'pool-b',
+      baseToken: { address: 'token-b', symbol: 'TOKB' },
+    };
+
+    mockFetch
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [tokenA, tokenB] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ pairs: [] }) });
+
+    const results = await scanTokens();
+    expect(results.length).toBe(2);
+    expect(results.find((t) => t.baseToken.address === 'token-a')).toBeDefined();
+    expect(results.find((t) => t.baseToken.address === 'token-b')).toBeDefined();
   });
 
   it('filters out pairs below quality thresholds', async () => {
     const badPair = {
       chainId: 'solana',
       pairAddress: 'addr-bad',
-      baseToken: { symbol: 'BAD' },
+      baseToken: { address: 'token-bad', symbol: 'BAD' },
       liquidity: { usd: 1000 }, // below MIN_LIQUIDITY_USD
       volume: { h24: 1000 },
       txns: { h24: { buys: 5, sells: 5 } },
@@ -224,7 +258,7 @@ describe('scanTokens', () => {
     const goodPair = {
       chainId: 'solana',
       pairAddress: 'addr-chain',
-      baseToken: { symbol: 'SOL' },
+      baseToken: { address: 'token-chain', symbol: 'SOL' },
       liquidity: { usd: 500000 },
       volume: { h24: 500000 },
       txns: { h24: { buys: 500, sells: 500 } },

@@ -114,17 +114,21 @@ export async function scanTokens() {
     }
   }
 
-  // Deduplicate by pairAddress, keeping the pool with the most liquidity.
-  const byAddress = new Map();
+  // Deduplicate by chain + baseToken address, keeping the pool with the most liquidity.
+  const byToken = new Map();
   for (const pair of allPairs) {
-    const existing = byAddress.get(pair.pairAddress);
+    const chain = pair.chainId;
+    const tokenAddress = pair.baseToken?.address;
+    if (!chain || !tokenAddress) continue;
+    const key = `${chain}:${tokenAddress}`;
+    const existing = byToken.get(key);
     const liq = Number(pair.liquidity?.usd ?? 0);
     if (!existing || liq > Number(existing.liquidity?.usd ?? 0)) {
-      byAddress.set(pair.pairAddress, pair);
+      byToken.set(key, pair);
     }
   }
 
-  const tokens = Array.from(byAddress.values());
+  const tokens = Array.from(byToken.values());
 
   // Score and apply quality filter.
   return tokens
