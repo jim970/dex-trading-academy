@@ -83,7 +83,9 @@ export default function Trade() {
     setSubmitError(null);
     setSubmitSuccess(null);
     try {
-      requestId.current ??= crypto.randomUUID();
+      if (!requestId.current) {
+        requestId.current = crypto.randomUUID();
+      }
       const { trade } = await paperTrade({
         action: 'trade',
         side,

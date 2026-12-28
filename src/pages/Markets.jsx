@@ -1,44 +1,37 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, RefreshCw, AlertCircle, Info } from 'lucide-react';
+import { Search, RefreshCw, AlertCircle, Info, ShieldAlert } from 'lucide-react';
+import {
+  scanTokens,
+  SCAN_CHAINS,
+  MIN_MARKET_CAP,
+  MIN_LIQUIDITY_USD,
+  MIN_SCORE,
+} from '../lib/marketScan';
 import { onImageError, withFallback } from '../lib/imageHelper';
-
-const CHAINS = [
-  { id: 'solana', label: 'Solana', icon: '◐' },
-  { id: 'ethereum', label: 'Ethereum', icon: '◆' },
-  { id: 'base', label: 'Base', icon: '⬡' },
-  { id: 'bsc', label: 'BNB Chain', icon: '◇' },
-  { id: 'arbitrum', label: 'Arbitrum', icon: '◈' },
-  { id: 'optimism', label: 'Optimism', icon: '◆' },
-  { id: 'polygon', label: 'Polygon', icon: '◆' },
-];
 
 const SORT_OPTIONS = [
   { id: 'liquidity', label: 'Liquidity' },
   { id: 'volume', label: '24h Volume' },
   { id: 'marketCap', label: 'Market Cap' },
   { id: 'priceChange', label: 'Price Change' },
+  { id: 'score', label: 'Quality Score' },
 ];
 
 export default function Markets() {
   const [tokens, setTokens] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [search, setSearch] = useState('');
-  const [filterChain, setFilterChain] = useState('all');
-  const [sortBy, setSortBy] = useState('liquidity');
   const [stale, setStale] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
+  const [sortBy, setSortBy] = useState('score');
 
   const fetchTokens = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`https://api.dexscreener.com/latest/dex/search?q=${encodeURIComponent(search || 'trending')}`);
-      if (!res.ok) throw new Error('Failed to fetch market data');
-      const data = await res.json();
-      const pairs = data.pairs ?? [];
-      setTokens(pairs);
+      const scored = await scanTokens();
+      setTokens(scored);
       setLastUpdated(new Date().toISOString());
       setStale(false);
     } catch (err) {
@@ -47,27 +40,18 @@ export default function Markets() {
     } finally {
       setLoading(false);
     }
-  }, [search]);
+  }, []);
 
   useEffect(() => {
     fetchTokens();
   }, [fetchTokens]);
 
-  useEffect(() => {
-    const timer = setTimeout(fetchTokens, 300);
-    return () => clearTimeout(timer);
-  }, [search, fetchTokens]);
-
-  const filtered = tokens
-    .filter((t) => {
-      const matchesSearch = !search || t.baseToken?.name?.toLowerCase().includes(search.toLowerCase()) || t.baseToken?.symbol?.toLowerCase().includes(search.toLowerCase());
-      const matchesChain = filterChain === 'all' || t.chainId === filterChain;
-      return matchesSearch && matchesChain;
-    })
+  const filtered = [...tokens]
     .sort((a, b) => {
+      if (sortBy === 'score') return (b._score?.total ?? 0) - (a._score?.total ?? 0);
       if (sortBy === 'liquidity') return (b.liquidity?.usd ?? 0) - (a.liquidity?.usd ?? 0);
       if (sortBy === 'volume') return (b.volume?.h24 ?? 0) - (a.volume?.h24 ?? 0);
-      if (sortBy === 'marketCap') return (b.fdv ?? 0) - (a.fdv ?? 0);
+      if (sortBy === 'marketCap') return (b.marketCap ?? 0) - (a.marketCap ?? 0);
       if (sortBy === 'priceChange') return (b.priceChange?.h24 ?? 0) - (a.priceChange?.h24 ?? 0);
       return 0;
     })
@@ -88,12 +72,20 @@ export default function Markets() {
     return `$${p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
   };
 
+  const scoreColor = (score) => {
+    if (score >= 70) return 'text-[#22c55e]';
+    if (score >= 40) return 'text-[#f59e0b]';
+    return 'text-[#ef4444]';
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-[#fafafa]">Markets</h1>
-          <p className="text-[#71717a] text-sm">Discover DEX tokens across {CHAINS.length} chains</p>
+          <p className="text-[#71717a] text-sm">
+            Quality-filtered DEX tokens across {SCAN_CHAINS.length} chains
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -117,57 +109,39 @@ export default function Markets() {
         </div>
       </div>
 
-      {/* Search + filters */}
+      {/* Active quality filters */}
       <div className="bg-[#141416] border border-[#27272a] rounded-2xl p-4">
-        <div className="flex flex-col lg:flex-row gap-3">
-          <div className="flex-1 relative">
-            <Search className="absolute left-3 top-3 w-4 h-4 text-[#71717a]" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search tokens..."
-              className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-[#0a0a0b] border border-[#27272a] text-[#fafafa] placeholder-[#525252] focus:outline-none focus:border-[#0ea5e9] focus:ring-1 focus:ring-[#0ea5e9]"
-            />
-          </div>
-          <div className="flex-1 lg:w-auto overflow-x-auto px-2">
-            <div className="flex gap-2">
-              <button
-                onClick={() => setFilterChain('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${filterChain === 'all' ? 'bg-[#0ea5e9] text-white' : 'bg-[#1e1e22] text-[#a1a1aa] border border-[#27272a]'}`}
-              >
-                All Chains
-              </button>
-              {CHAINS.map((chain) => (
-                <button
-                  key={chain.id}
-                  onClick={() => setFilterChain(chain.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${filterChain === chain.id ? 'bg-[#0ea5e9] text-white' : 'bg-[#1e1e22] text-[#a1a1aa] border border-[#27272a]'}`}
-                >
-                  {chain.label}
-                </button>
-              ))}
-            </div>
-          </div>
+        <div className="flex items-center gap-2 mb-3">
+          <ShieldAlert className="w-4 h-4 text-[#0ea5e9]" />
+          <span className="text-sm font-semibold text-[#fafafa]">Active quality filters</span>
         </div>
-        <div className="mt-4 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs text-[#71717a]">
-            <span>Sort by:</span>
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              className="bg-[#0a0a0b] border border-[#27272a] text-[#a1a1aa] rounded-lg px-3 py-1.5 focus:outline-none focus:border-[#0ea5e9]"
-            >
-              {SORT_OPTIONS.map((o) => (
-                <option key={o.id} value={o.id}>{o.label}</option>
-              ))}
-            </select>
-          </div>
-          <span className="text-xs text-[#525252]">{filtered.length} tokens found</span>
+        <div className="flex flex-col sm:flex-row gap-3 text-sm text-[#a1a1aa]">
+          <span>Market cap ≥ <span className="text-[#fafafa]">${formatNumber(MIN_MARKET_CAP)}</span></span>
+          <span>Liquidity ≥ <span className="text-[#fafafa]">${formatNumber(MIN_LIQUIDITY_USD)}</span></span>
+          <span>Quality score ≥ <span className="text-[#fafafa]">${MIN_SCORE}</span></span>
+          <span>Chains: <span className="text-[#fafafa]">{SCAN_CHAINS.join(', ')}</span></span>
+        </div>
+        <div className="mt-3 text-xs text-[#ef4444]/80">
+          A high quality score does not mean a token is safe. DEX trading involves significant risk —
+          always do your own research before interacting with any contract.
         </div>
       </div>
 
-      {/* Token list */}
+      {/* Sort */}
+      <div className="flex items-center gap-2">
+        <span className="text-xs text-[#71717a]">Sort by:</span>
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value)}
+          className="bg-[#0a0a0b] border border-[#27272a] text-[#a1a1aa] rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-[#0ea5e9]"
+        >
+          {SORT_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>{o.label}</option>
+          ))}
+        </select>
+        <span className="text-xs text-[#525252] ml-2">{filtered.length} tokens shown</span>
+      </div>
+
       {error && (
         <div className="bg-[#ef4444]/10 border border-[#ef4444]/20 rounded-2xl p-4">
           <div className="flex items-start gap-3">
@@ -190,20 +164,29 @@ export default function Markets() {
               <th className="pb-3 font-medium text-right">Volume</th>
               <th className="pb-3 font-medium text-right">Liquidity</th>
               <th className="pb-3 font-medium text-right">Market Cap</th>
+              <th className="pb-3 font-medium text-center">Score</th>
               <th className="pb-3 font-medium text-right">Chain</th>
               <th className="pb-3 font-medium text-right">Action</th>
             </tr>
           </thead>
           <tbody>
             {filtered.map((token) => {
-              const change = token.priceChange?.h24 ?? 0;
+              const change = Number(token.priceChange?.h24 ?? 0);
               const isPositive = change >= 0;
+              const score = token._score?.total ?? 0;
               return (
                 <tr key={token.pairAddress} className="border-b border-[#27272a]/50 last:border-0">
                   <td className="py-3">
                     <div className="flex items-center gap-3">
                       <div className="w-8 h-8 rounded-lg overflow-hidden border border-[#27272a]/50">
-                        <img src={withFallback(token.info?.imageUrl)} alt="" onError={onImageError} loading="lazy" decoding="async" className="w-full h-full object-cover" />
+                        <img
+                          src={withFallback(token.info?.imageUrl)}
+                          alt=""
+                          onError={onImageError}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover"
+                        />
                       </div>
                       <div>
                         <div className="text-sm font-semibold text-[#fafafa]">{token.baseToken?.name ?? 'Unknown'}</div>
@@ -220,17 +203,29 @@ export default function Markets() {
                   </td>
                   <td className="py-3 text-right text-sm text-[#a1a1aa]">{formatNumber(token.volume?.h24)}</td>
                   <td className="py-3 text-right text-sm text-[#a1a1aa]">{formatNumber(token.liquidity?.usd)}</td>
-                  <td className="py-3 text-right text-sm text-[#a1a1aa]">{formatNumber(token.fdv)}</td>
+                  <td className="py-3 text-right text-sm text-[#a1a1aa]">{formatNumber(token.marketCap)}</td>
+                  <td className="py-3 text-center">
+                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${scoreColor(score)}`}>
+                      {score}
+                    </span>
+                  </td>
                   <td className="py-3 text-right text-xs text-[#71717a]">{token.chainId}</td>
                   <td className="py-3 text-right">
-                    <Link to={`/tokens/${token.baseToken?.address}?chain=${token.chainId}`} className="text-sm text-[#0ea5e9] hover:text-[#38bdf8] font-medium">View</Link>
+                    <Link
+                      to={`/tokens/${token.baseToken?.address}?chain=${token.chainId}`}
+                      className="text-sm text-[#0ea5e9] hover:text-[#38bdf8] font-medium"
+                    >
+                      View
+                    </Link>
                   </td>
                 </tr>
               );
             })}
             {filtered.length === 0 && !error && (
               <tr>
-                <td colSpan={8} className="py-8 text-center text-[#71717a]">No tokens found</td>
+                <td colSpan={9} className="py-8 text-center text-[#71717a]">
+                  No quality tokens found. Try again or relax the filters.
+                </td>
               </tr>
             )}
           </tbody>
