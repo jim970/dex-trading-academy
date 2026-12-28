@@ -36,7 +36,7 @@ function AppWithAuth() {
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="markets" element={<Markets />} />
-        <Route path="trade" element={<Trade />} />
+        <Route path="trade/:address?" element={<Trade />} />
         <Route path="portfolio" element={<Portfolio />} />
         <Route path="academy" element={<Academy />} />
         <Route path="prop-lab" element={<PropLab />} />
