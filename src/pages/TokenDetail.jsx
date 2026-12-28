@@ -153,13 +153,13 @@ export default function TokenDetail() {
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Link
-            to="/trade"
+            to={`/trade/${address}`}
             className="px-4 py-3 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/20 text-[#22c55e] text-sm font-semibold hover:bg-[#22c55e]/20 transition-colors"
           >
             Buy
           </Link>
           <Link
-            to="/trade"
+            to={`/trade/${address}`}
             className="px-4 py-3 rounded-xl bg-[#ef4444]/10 border border-[#ef4444]/20 text-[#ef4444] text-sm font-semibold hover:bg-[#ef4444]/20 transition-colors"
           >
             Sell

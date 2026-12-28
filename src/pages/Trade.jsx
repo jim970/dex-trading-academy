@@ -149,6 +149,22 @@ export default function Trade() {
     }
   };
 
+  if (!address) {
+    return (
+      <div className="flex flex-col items-center justify-center py-20 text-center">
+        <Search className="w-10 h-10 text-[#71717a] mb-3" />
+        <h2 className="text-lg font-medium text-[#fafafa]">Choose a token from Markets</h2>
+        <p className="text-[#71717a] text-sm mt-1">Select a token to start paper trading.</p>
+        <Link
+          to="/markets"
+          className="mt-4 inline-block px-4 py-2 rounded-xl bg-[#141416] border border-[#27272a] text-sm text-[#38bdf8] hover:bg-[#0ea5e9]/10 transition-colors"
+        >
+          <ArrowRight className="w-3 h-3 mr-1" /> Browse Markets
+        </Link>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-[500px]">
